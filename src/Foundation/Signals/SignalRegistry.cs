@@ -7,6 +7,12 @@ namespace KingdomFoundation.Api
     internal sealed class SignalRegistry : ISignalDirectory
     {
         readonly Dictionary<string, global::KingdomFoundation.Api.SignalRegistrySource> registered = new Dictionary<string, global::KingdomFoundation.Api.SignalRegistrySource>(StringComparer.Ordinal);
+        global::KingdomFoundation.Api.SignalRegistrySource[] pollSnapshot = Array.Empty<global::KingdomFoundation.Api.SignalRegistrySource>();
+
+        private void RebuildPollSnapshot()
+        {
+            pollSnapshot = registered.Count == 0 ? Array.Empty<global::KingdomFoundation.Api.SignalRegistrySource>() : registered.Values.ToArray();
+        }
         public IReadOnlyList<ISignalSource> Sources => Array.AsReadOnly(registered.Values.Cast<ISignalSource>().OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ThenBy(v => v.Id, StringComparer.Ordinal).ToArray());
 
         public event Action Changed;
@@ -18,6 +24,7 @@ namespace KingdomFoundation.Api
                 throw new ArgumentException("Signal source already registered: " + definition.Id, nameof(definition));
             global::KingdomFoundation.Api.SignalRegistrySource source = new global::KingdomFoundation.Api.SignalRegistrySource(this, definition);
             registered.Add(source.Id, source);
+            RebuildPollSnapshot();
             Notify();
             return source;
         }
@@ -67,6 +74,7 @@ namespace KingdomFoundation.Api
             if (registered.TryGetValue(source.Id, out global::KingdomFoundation.Api.SignalRegistrySource current) && ReferenceEquals(current, source))
             {
                 registered.Remove(source.Id);
+                RebuildPollSnapshot();
                 Notify();
             }
         }
@@ -90,10 +98,16 @@ namespace KingdomFoundation.Api
         {
             // A sampled event for dynamic getters. Explicit Write raises a change immediately.
             // The host calls this no more than five times per second; no polling threads.
-            foreach (global::KingdomFoundation.Api.SignalRegistrySource source in registered.Values.ToArray())
+            var snapshot = pollSnapshot;
+            if (snapshot.Length == 0)
+                return;
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                var source = snapshot[i];
                 if (source.IsRegistered)
                     foreach (var property in source.Properties)
                         ((global::KingdomFoundation.Api.SignalRegistryProperty)property).Poll();
+            }
         }
     }
 }

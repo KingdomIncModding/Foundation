@@ -42,7 +42,10 @@ namespace KingdomFoundation.Machines
             try
             {
                 if (__state != null && !__instance.Pipes.Contains(__state.Pipe))
+                {
+                    FoundationMachineApi.Telemetry.RemovePipe(__state.Pipe);
                     FoundationMachineApi.IO.Publish(__state.Pipe, __state.Flow, false);
+                }
             }
             catch (Exception error)
             {

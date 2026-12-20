@@ -36,16 +36,35 @@ namespace KingdomFoundation.Api
 
         public IDisposable Subscribe(string modId, string hookId, Func<GameExecutionCall, object> begin, Action<GameExecutionCall, object> end)
             => SubscribeCore(modId, hookId, () => Resolve(hookId).ToArray(), begin, end);
+        public IDisposable SubscribeActivity(string modId, Func<GameActivityCall, object> begin, Action<GameActivityCall, object> end)
+            => SubscribeCore(modId, GameExecutionPoints.BuildingActivity, () => Resolve(GameExecutionPoints.BuildingActivity).ToArray(), null, null, begin, end);
+        public IDisposable SubscribeActivity(string modId, Func<GameActivityCall, bool> isInterested, Func<GameActivityCall, object> begin, Action<GameActivityCall, object> end)
+        {
+            if (isInterested == null) throw new ArgumentNullException(nameof(isInterested));
+            return SubscribeCore(modId, GameExecutionPoints.BuildingActivity, () => Resolve(GameExecutionPoints.BuildingActivity).ToArray(), null, null, begin, end, isInterested);
+        }
+        public IDisposable SubscribeActivityExternal(string modId, MethodBase method, Func<GameActivityCall, object> begin, Action<GameActivityCall, object> end)
+        {
+            ValidateExternal(method);
+            return SubscribeCore(modId, ExternalId(method), () => new[] { method }, null, null, begin, end);
+        }
         public IDisposable SubscribeExternal(string modId, MethodBase method, Func<GameExecutionCall, object> begin, Action<GameExecutionCall, object> end)
         {
-            if(method==null)throw new ArgumentNullException(nameof(method));
-            if(method.DeclaringType?.Assembly==typeof(GamePlayer).Assembly)throw new ArgumentException("Native targets require a stable Foundation hook identifier.",nameof(method));
-            return SubscribeCore(modId,"external:"+method.Module.ModuleVersionId+":"+method.MetadataToken,()=>new[]{method},begin,end);
+            ValidateExternal(method);
+            return SubscribeCore(modId, ExternalId(method), () => new[] { method }, begin, end);
         }
-        private IDisposable SubscribeCore(string modId,string hookId,Func<MethodBase[]> resolve,Func<GameExecutionCall,object> begin,Action<GameExecutionCall,object> end)
+        private static string ExternalId(MethodBase method) => "external:" + method.Module.ModuleVersionId + ":" + method.MetadataToken;
+        private static void ValidateExternal(MethodBase method)
+        {
+            if (method == null) throw new ArgumentNullException(nameof(method));
+            if (method.DeclaringType?.Assembly == typeof(GamePlayer).Assembly) throw new ArgumentException("Native targets require a stable Foundation hook identifier.", nameof(method));
+        }
+        private IDisposable SubscribeCore(string modId,string hookId,Func<MethodBase[]> resolve,Func<GameExecutionCall,object> begin,Action<GameExecutionCall,object> end,
+            Func<GameActivityCall,object> activityBegin = null, Action<GameActivityCall,object> activityEnd = null, Func<GameActivityCall,bool> activityFilter = null)
         {
             if (string.IsNullOrWhiteSpace(modId)) throw new ArgumentException("A mod identifier is required.", nameof(modId));
-            if (begin == null || end == null) throw new ArgumentNullException(begin == null ? nameof(begin) : nameof(end));
+            if (activityBegin == null && begin == null) throw new ArgumentNullException(nameof(begin));
+            if (activityEnd == null && end == null) throw new ArgumentNullException(nameof(end));
             lock (Gate)
             {
                 if (!Subscriptions.ContainsKey(hookId))
@@ -60,7 +79,7 @@ namespace KingdomFoundation.Api
                         {
                             Targets[method] = hookId;
                             Harmony.Patch(method,
-                                prefix: new HarmonyMethod(typeof(GameExecutionHooks), method.IsStatic ? nameof(BeginStatic) : nameof(Begin)) { priority = Priority.First },
+                                prefix: new HarmonyMethod(typeof(GameExecutionHooks), PrefixFor(method)) { priority = Priority.First },
                                 postfix: new HarmonyMethod(typeof(GameExecutionHooks), nameof(Returned)) { priority = Priority.Last },
                                 finalizer: new HarmonyMethod(typeof(GameExecutionHooks), nameof(Ended)) { priority = Priority.Last });
                         }
@@ -71,7 +90,7 @@ namespace KingdomFoundation.Api
                         Subscriptions.TryRemove(hookId, out _); throw;
                     }
                 }
-                var entry = new GameExecutionSubscription(modId, begin, end, item => Remove(hookId, item));
+                var entry = new GameExecutionSubscription(modId, begin, end, item => Remove(hookId, item), activityBegin, activityEnd, activityFilter);
                 Subscriptions[hookId] = Subscriptions[hookId].Concat(new[] { entry }).ToArray();
                 return entry;
             }
@@ -143,21 +162,50 @@ namespace KingdomFoundation.Api
                 foreach(var method in matches)result.Add(method);
             }
         }
-        private static void Begin(object __instance, object[] __args, MethodBase __originalMethod, out GameExecutionCall __state)
+        private static string PrefixFor(MethodBase method)
         {
-            var id = Targets[__originalMethod];
+            if (method.IsStatic) return nameof(BeginStatic);
+            var parameters = method.GetParameters();
+            if (method.Name == "Update" && parameters.Length == 1 && parameters[0].ParameterType == typeof(float)) return nameof(BeginUpdate);
+            return parameters.Length == 0 ? nameof(BeginNoArguments) : nameof(Begin);
+        }
+        private static void Begin(object __instance, object[] __args, MethodBase __originalMethod, out GameExecutionFrame __state)
+            => BeginScope(__instance, __args, __originalMethod, 0f, false, out __state);
+        private static void BeginUpdate(object __instance, float __0, MethodBase __originalMethod, out GameExecutionFrame __state)
+            => BeginScope(__instance, null, __originalMethod, __0, true, out __state);
+        private static void BeginNoArguments(object __instance, MethodBase __originalMethod, out GameExecutionFrame __state)
+            => BeginScope(__instance, Array.Empty<object>(), __originalMethod, 0f, false, out __state);
+        private static void BeginScope(object instance, object[] args, MethodBase method, float delta, bool update, out GameExecutionFrame state)
+        {
+            var id = Targets[method];
             var entries = Subscriptions[id];
-            if (entries.Length == 0) { __state = null; return; }
-            __state = new GameExecutionCall(id,Operation(__originalMethod), __instance, __args, entries);
+            if (entries.Length == 0) { state = null; return; }
+            state = null;
+            var subject = GameValueCodec.Wrap(instance);
+            var operation = Operation(method);
+            var activity = new GameActivityCall(subject, operation, delta);
             for (int i = 0; i < entries.Length; i++)
             {
-                __state.States[i] = GameExecutionCall.BeginFailed;
                 if (!entries[i].Active) continue;
-                try { __state.States[i] = entries[i].Begin(__state); }
+                try
+                {
+                    if (entries[i].ActivityFilter != null && !entries[i].ActivityFilter(activity)) continue;
+                    if (state == null)
+                    {
+                        state = GameExecutionFrame.Rent(entries);
+                        state.Subject = subject; state.Operation = operation; state.Delta = delta;
+                    }
+                    if (entries[i].ActivityBegin != null) state.States[i] = entries[i].ActivityBegin(activity);
+                    else
+                    {
+                        if (state.Legacy == null) state.Legacy = new GameExecutionCall(id, operation, instance, args ?? (update ? new object[] { delta } : Array.Empty<object>()), entries);
+                        state.States[i] = state.Legacy.States[i] = entries[i].Begin(state.Legacy);
+                    }
+                }
                 catch (Exception error) { FoundationApi.Report(error); }
             }
         }
-        private static void BeginStatic(object[] __args, MethodBase __originalMethod, out GameExecutionCall __state) => Begin(null, __args, __originalMethod, out __state);
+        private static void BeginStatic(object[] __args, MethodBase __originalMethod, out GameExecutionFrame __state) => Begin(null, __args, __originalMethod, out __state);
         private static string Operation(MethodBase method)
         {
             switch(method.Name)
@@ -171,18 +219,28 @@ namespace KingdomFoundation.Api
                 default:return "";
             }
         }
-        private static void Returned(bool __runOriginal, GameExecutionCall __state) { if (__state != null) __state.OriginalRan = __runOriginal; }
-        private static Exception Ended(Exception __exception, bool __runOriginal, GameExecutionCall __state)
+        private static void Returned(bool __runOriginal, GameExecutionFrame __state) { if (__state?.Legacy != null) __state.Legacy.OriginalRan = __runOriginal; }
+        private static Exception Ended(Exception __exception, bool __runOriginal, GameExecutionFrame __state)
         {
             if (__state == null) return __exception;
-            __state.Exception = __exception; __state.OriginalRan = __runOriginal;
-            for (int i = __state.Observers.Length - 1; i >= 0; i--)
+            if (__state.Legacy != null) { __state.Legacy.Exception = __exception; __state.Legacy.OriginalRan = __runOriginal; }
+            var activity = new GameActivityCall(__state.Subject, __state.Operation, __state.Delta, __runOriginal, __exception);
+            try
             {
-                if (ReferenceEquals(__state.States[i], GameExecutionCall.BeginFailed)) continue;
-                // Finish a successfully started scope even if its subscription was disposed during this call.
-                try { __state.Observers[i].End(__state, __state.States[i]); }
-                catch (Exception error) { FoundationApi.Report(error); }
+                for (int i = __state.Observers.Length - 1; i >= 0; i--)
+                {
+                    if (ReferenceEquals(__state.States[i], GameExecutionCall.BeginFailed)) continue;
+                    // Finish started scopes even when disposed during the original call.
+                    var entry = __state.Observers[i];
+                    try
+                    {
+                        if (entry.ActivityEnd != null) entry.ActivityEnd(activity, __state.States[i]);
+                        else entry.End(__state.Legacy, __state.States[i]);
+                    }
+                    catch (Exception error) { FoundationApi.Report(error); }
+                }
             }
+            finally { __state.Release(); }
             return __exception;
         }
     }

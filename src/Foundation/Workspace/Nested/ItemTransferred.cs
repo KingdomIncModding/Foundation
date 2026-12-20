@@ -14,13 +14,32 @@ namespace KingdomFoundation
         {
             // Native FlowPipe.Update only calls this after the destination accepts
             // the item and the source consumes it. It is not a rate limit.
-            if (__instance.Pipe != null && item != null)
+            if (__instance == null)
+                return;
+            var pipe = __instance.Pipe;
+            if (pipe == null)
+                return;
+
+            try
             {
-                global::KingdomFoundation.FlowIntegration.Safely(() =>
-                {
-                    FoundationApi.FlowOperationsInternal.Record(__instance.Pipe);
-                    FoundationApi.FlowEvents.RaiseItemTransferred(__instance.Pipe, item);
-                });
+                KingdomFoundation.Machines.FoundationMachineApi.Telemetry.OnTransfer(pipe);
+            }
+            catch (Exception ex)
+            {
+                KingdomFoundation.Machines.MachineRuntime.ReportCallbackError("Native transfer observer", ex);
+            }
+
+            if (item == null)
+                return;
+
+            try
+            {
+                FoundationApi.FlowOperationsInternal.Record(pipe);
+                FoundationApi.FlowEvents.RaiseItemTransferred(pipe, item);
+            }
+            catch (Exception error)
+            {
+                FoundationApi.Report(error);
             }
         }
     }

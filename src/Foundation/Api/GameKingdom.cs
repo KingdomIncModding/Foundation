@@ -11,10 +11,12 @@ namespace KingdomFoundation.Api
     {
         private static readonly ConditionalWeakTable<GamePlayer,GameKingdom> Cache=new ConditionalWeakTable<GamePlayer,GameKingdom>();
         internal GamePlayer Native {get;}
-        private GameKingdom(GamePlayer native){Native=native;}
+        private readonly WorkspaceListSnapshot<Assets.Source.Flow.FlowDiagram, GameWorkspace> workspaces;
+        private GameKingdom(GamePlayer native){Native=native;workspaces = new WorkspaceListSnapshot<Assets.Source.Flow.FlowDiagram, GameWorkspace>(native.Flows, GameWorkspace.Wrap);}
         internal static GameKingdom Wrap(GamePlayer native)=>native==null ? null : Cache.GetValue(native,value=>new GameKingdom(value));
         public IReadOnlyList<WorkspaceObject> Buildings=>Array.AsReadOnly(Native.Flows.SelectMany(flow=>flow.Elements).Select(GameWorkspaceAccess.IdentityFor).ToArray());
-        public IReadOnlyList<GameWorkspace> Workspaces=>Array.AsReadOnly(Native.Flows.Select(GameWorkspace.Wrap).ToArray());
+        /// <summary>Cached stable workspace snapshot, refreshed when membership or order changes.</summary>
+        public IReadOnlyList<GameWorkspace> Workspaces=>workspaces.Read();
         public static int CurrencyCount=>Enum.GetValues(typeof(GameCurrency)).Length;
         public int CurrentWorkspace=>Native.CurrentFlow;
         public GameWorkspace ActiveWorkspace=>GameWorkspace.Wrap(Native.ActiveFlow);
@@ -44,8 +46,8 @@ namespace KingdomFoundation.Api
             }
             return total;
         }
-        public long GetCurrency(int index) => Native.GetCurrency(GameCurrencyMap.Resolve(((GameCurrency)index).ToString()));
-        public void AddCurrency(int index,long delta,bool countAsIncome=false) => Native.AddCurrency(GameCurrencyMap.Resolve(((GameCurrency)index).ToString()),delta,countAsIncome);
+        public long GetCurrency(int index) => Native.GetCurrency(GameCurrencyMap.Resolve((GameCurrency)index));
+        public void AddCurrency(int index,long delta,bool countAsIncome=false) => Native.AddCurrency(GameCurrencyMap.Resolve((GameCurrency)index),delta,countAsIncome);
         public bool HasResearch(GameResearchNode research)=>research!=null && Native.HasTech(research.Native);
         public bool CanAfford(GameMoney price)=>price!=null && Native.CanAfford(price.Native);
         public void UnlockResearch(GameResearchNode research,bool notify=true)

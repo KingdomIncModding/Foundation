@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -8,9 +9,14 @@ namespace KingdomFoundation.Core
     {
         readonly object gate = new object();
         readonly Dictionary<Type, List<ICoreEventSubscription>> byType = new Dictionary<Type, List<ICoreEventSubscription>>();
+        readonly ConcurrentDictionary<Type, ICoreEventSubscription[]> sortedSnapshots = new ConcurrentDictionary<Type, ICoreEventSubscription[]>();
         readonly CoreDiagnostics diagnostics;
         long sequence;
         internal CoreEventBus(CoreDiagnostics diagnostics) { this.diagnostics = diagnostics; }
+
+        internal bool HasSubscribers<T>()
+            => sortedSnapshots.TryGetValue(typeof(T), out var snapshot) && snapshot.Length > 0;
+
         public IDisposable Subscribe<T>(string ownerId, Action<T> handler,
             CoreEventPriority priority = CoreEventPriority.Normal, Predicate<T> filter = null, bool once = false)
         {
@@ -22,19 +28,17 @@ namespace KingdomFoundation.Core
                     byType.Add(typeof(T), subscriptions = new List<ICoreEventSubscription>());
                 var subscription = new CoreEventSubscription<T>(this, ownerId, handler, filter, once, (int)priority, ++sequence);
                 subscriptions.Add(subscription);
+                sortedSnapshots[typeof(T)] = subscriptions.OrderByDescending(x => x.Priority).ThenBy(x => x.Sequence).ToArray();
                 return subscription;
             }
         }
         public void Publish<T>(T evt)
         {
-            ICoreEventSubscription[] snapshot;
-            lock (gate)
+            if (!sortedSnapshots.TryGetValue(typeof(T), out var snapshot) || snapshot.Length == 0)
+                return;
+            for (int i = 0; i < snapshot.Length; i++)
             {
-                if (!byType.TryGetValue(typeof(T), out var list)) return;
-                snapshot = list.OrderByDescending(x => x.Priority).ThenBy(x => x.Sequence).ToArray();
-            }
-            foreach (var subscription in snapshot)
-            {
+                var subscription = snapshot[i];
                 try { subscription.Invoke(evt); }
                 catch (Exception error)
                 {
@@ -49,7 +53,15 @@ namespace KingdomFoundation.Core
             {
                 if (!byType.TryGetValue(subscription.EventType, out var list)) return;
                 list.Remove(subscription);
-                if (list.Count == 0) byType.Remove(subscription.EventType);
+                if (list.Count == 0)
+                {
+                    byType.Remove(subscription.EventType);
+                    sortedSnapshots.TryRemove(subscription.EventType, out _);
+                }
+                else
+                {
+                    sortedSnapshots[subscription.EventType] = list.OrderByDescending(x => x.Priority).ThenBy(x => x.Sequence).ToArray();
+                }
             }
         }
         public void ReleaseOwner(string ownerId)

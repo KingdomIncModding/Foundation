@@ -18,6 +18,9 @@ namespace KingdomFoundation.Api
 {
     internal sealed class GameUiAccess : IGameUiAccess
     {
+        private int pointerFrame = -1;
+        private UnityEngine.EventSystems.EventSystem pointerSystem;
+        private bool pointerOverNonWorkspace;
         public bool HasActiveGameMenu => GameUI.Instance && System.Linq.Enumerable.Any((GameUIType[])Enum.GetValues(typeof(GameUIType)), menu => GameUI.Instance.IsActive(menu));
         public Vector2Int MouseWorld => Assets.Behaviour.Input.PlayerInput.MouseWorld;
         public Vector2 MouseUi => Assets.Behaviour.Input.PlayerInput.MouseUI;
@@ -88,7 +91,27 @@ namespace KingdomFoundation.Api
             if (tutorial)
                 global::UnityEngine.Object.Destroy(tutorial.gameObject);
         }
-        public RectTransform ModBarBounds => GameUI.Instance ? GameUI.Instance.GetComponentInChildren<global::KingdomFoundation.ModBarHost>(true)?.Clip : null;
+        private GameUI modBarUi;
+        private global::KingdomFoundation.ModBarHost modBarHost;
+        private int modBarSearchFrame = -1;
+        internal int ModBarSearches { get; private set; }
+        public RectTransform ModBarBounds
+        {
+            get
+            {
+                var ui = GameUI.Instance;
+                if (!ui) { modBarUi = null; modBarHost = null; return null; }
+                bool changed = modBarUi != ui;
+                if (changed || !modBarHost && modBarSearchFrame != Time.frameCount)
+                {
+                    modBarUi = ui;
+                    modBarHost = ui.GetComponentInChildren<global::KingdomFoundation.ModBarHost>(true);
+                    modBarSearchFrame = Time.frameCount;
+                    ModBarSearches++;
+                }
+                return modBarHost ? modBarHost.Clip : null;
+            }
+        }
         public Component ItemFilterTemplate => GameUI.Instance ? GameUI.Instance.FilterPopup : null;
         public Component WorkspaceSwitcher => GameUI.Instance ? FlowMenu(GameUI.Instance) : null;
         public Component WorkspaceItemTemplate => GameUI.Instance ? FlowItem(FlowMenu(GameUI.Instance)) : null;
@@ -118,12 +141,21 @@ namespace KingdomFoundation.Api
         {
             get
             {
-                if (UnityEngine.EventSystems.EventSystem.current == null)
+                var system = UnityEngine.EventSystems.EventSystem.current;
+                if (system == null)
                     return false;
+                if (pointerFrame == Time.frameCount && pointerSystem == system)
+                    return pointerOverNonWorkspace;
+                pointerFrame = Time.frameCount;
+                pointerSystem = system;
+                pointerOverNonWorkspace = false;
                 foreach (var hit in UIHelper.GetAllMouseOverUI())
                     if (hit && !hit.GetComponentInParent<WorldFlowElement>() && !hit.GetComponentInParent<WorldFlowDeco>() && !hit.GetComponentInParent<WorldFlowPipe>())
-                        return true;
-                return false;
+                    {
+                        pointerOverNonWorkspace = true;
+                        break;
+                    }
+                return pointerOverNonWorkspace;
             }
         }
 
@@ -375,5 +407,30 @@ namespace KingdomFoundation.Api
         }
 
         public string FormatNumber(long value) => GameMath.FormatNumber(value);
+
+        public void ToggleNativePopup(Component popup, bool visible, bool playSound = true)
+        {
+            if (GameUI.Instance && popup is UIPopupMenu menu)
+                GameUI.Instance.TogglePopupMenu(menu, visible, playSound);
+        }
+
+        public bool IsNativePopupVisible(Component popup) => popup && popup.gameObject.activeSelf;
+
+        public void AddTooltipSeparator(Component tooltip)
+        {
+            if (tooltip is Behaviour.UI.UITooltip native)
+                native.AddSeparator();
+        }
+
+        public void AddTooltipTextLine(Component tooltip, string text)
+        {
+            if (tooltip is Behaviour.UI.UITooltip native && !string.IsNullOrEmpty(text))
+                native.AddTextLine(text);
+        }
+
+        public void DelayWorkspaceInput()
+        {
+            Assets.Behaviour.Input.PlayerInput.Delay();
+        }
     }
 }

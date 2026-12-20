@@ -35,5 +35,9 @@ namespace KingdomFoundation.Api
         Image JunctionButtonIcon(Component junctionView);
         Sprite JunctionAddIcon(Component junctionView);
         Sprite JunctionCollapseIcon(Component junctionView);
+        Component StockpileSettingsPopup(Component stockpileView);
+        TMP_Text StockpileCapacityText(Component stockpileView);
+        Slider StockpileCapacitySlider(Component stockpileView);
+        TMP_Text StockpileCountText(Component stockpileView);
     }
 }

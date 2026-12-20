@@ -80,6 +80,10 @@ namespace KingdomFoundation.Core
                 Dictionary<string, ModRegistration> snapshot;
                 lock (gate)
                 {
+                    bool hasPending = false;
+                    foreach (var module in modules.Values)
+                        if (module.State == ModState.Registered || module.State == ModState.WaitingForDependencies) { hasPending = true; break; }
+                    if (!hasPending) return;
                     pending = modules.Values.Where(x => x.State == ModState.Registered ||
                         x.State == ModState.WaitingForDependencies).OrderBy(x => x.Descriptor.Id, StringComparer.Ordinal).ToArray();
                     snapshot = new Dictionary<string, ModRegistration>(modules, StringComparer.Ordinal);

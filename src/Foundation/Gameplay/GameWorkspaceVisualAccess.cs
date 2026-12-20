@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Assets.Behaviour.Flow;
 using Assets.Behaviour.Flow.Elements;
 using Assets.Behaviour.UI;
+using Assets.Behaviour.UI.Shared;
 using Assets.Source.Flow;
 using HarmonyLib;
 using TMPro;
@@ -52,6 +53,10 @@ namespace KingdomFoundation.Api
         private static readonly AccessTools.FieldRef<WorldFlowManifold,Image> ManifoldIcon=AccessTools.FieldRefAccess<WorldFlowManifold,Image>("_buttonIcon");
         private static readonly AccessTools.FieldRef<WorldFlowManifold,Sprite> ManifoldAddIcon=AccessTools.FieldRefAccess<WorldFlowManifold,Sprite>("_addIcon");
         private static readonly AccessTools.FieldRef<WorldFlowManifold,Sprite> ManifoldCollapseIcon=AccessTools.FieldRefAccess<WorldFlowManifold,Sprite>("_collapseIcon");
+        private static readonly AccessTools.FieldRef<WorldFlowStockpile,UIPopupMenu> StockpileSettings=AccessTools.FieldRefAccess<WorldFlowStockpile,UIPopupMenu>("_settings");
+        private static readonly AccessTools.FieldRef<WorldFlowStockpile,TMP_Text> StockpileMaxContents=AccessTools.FieldRefAccess<WorldFlowStockpile,TMP_Text>("_maxContents");
+        private static readonly AccessTools.FieldRef<WorldFlowStockpile,Slider> StockpileMaxSlider=AccessTools.FieldRefAccess<WorldFlowStockpile,Slider>("_maxSlider");
+        private static readonly AccessTools.FieldRef<WorldFlowStockpile,TMP_Text> StockpileCount=AccessTools.FieldRefAccess<WorldFlowStockpile,TMP_Text>("_count");
         private static FlowElement RequireModel(WorkspaceObject item)=>item?.Native is FlowElement model ? model : throw new ArgumentException("Expected a Foundation building identity.",nameof(item));
         private static T Require<T>(Component view) where T:Component
         { var result=view ? view.GetComponent<T>() : null; return result ? result : throw new ArgumentException("Unexpected Foundation native view.",nameof(view)); }
@@ -129,6 +134,22 @@ namespace KingdomFoundation.Api
             if(junctionView.TryGetComponent<WorldFlowDistributor>(out var distributor))return DistributorCollapseIcon(distributor);
             if(junctionView.TryGetComponent<WorldFlowManifold>(out var manifold))return ManifoldCollapseIcon(manifold);
             return null;
+        }
+        public Component StockpileSettingsPopup(Component stockpileView)
+        {
+            return stockpileView && stockpileView.TryGetComponent<WorldFlowStockpile>(out var stockpile) ? StockpileSettings(stockpile) : null;
+        }
+        public TMP_Text StockpileCapacityText(Component stockpileView)
+        {
+            return stockpileView && stockpileView.TryGetComponent<WorldFlowStockpile>(out var stockpile) ? StockpileMaxContents(stockpile) : null;
+        }
+        public Slider StockpileCapacitySlider(Component stockpileView)
+        {
+            return stockpileView && stockpileView.TryGetComponent<WorldFlowStockpile>(out var stockpile) ? StockpileMaxSlider(stockpile) : null;
+        }
+        public TMP_Text StockpileCountText(Component stockpileView)
+        {
+            return stockpileView && stockpileView.TryGetComponent<WorldFlowStockpile>(out var stockpile) ? StockpileCount(stockpile) : null;
         }
     }
 }

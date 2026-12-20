@@ -11,7 +11,26 @@ namespace KingdomFoundation.Api
     {
         static readonly Dictionary<string, TechNode> owned = new Dictionary<string, TechNode>(StringComparer.Ordinal);
         static readonly Dictionary<string, TechNodeRegistration> live = new Dictionary<string, TechNodeRegistration>(StringComparer.Ordinal);
-        static readonly System.Reflection.FieldInfo PlayerFlags = AccessTools.Field(typeof(GamePlayer), "_techUnlocked");
+        static readonly AccessTools.FieldRef<GamePlayer, bool[]> PlayerFlagsRef = AccessTools.FieldRefAccess<GamePlayer, bool[]>("_techUnlocked");
+        static Harmony readResearchHarmony;
+        static bool readResearchPatched;
+        static GamePlayer lastSizedPlayer;
+        static int lastSizedCount;
+
+        internal static void SetHarmony(Harmony harmony)
+        {
+            readResearchHarmony = harmony;
+            readResearchPatched = false;
+            lastSizedPlayer = null;
+            lastSizedCount = 0;
+        }
+
+        private static void EnsureReadResearchPatched()
+        {
+            if (readResearchPatched || readResearchHarmony == null) return;
+            readResearchPatched = true;
+            readResearchHarmony.CreateClassProcessor(typeof(global::KingdomFoundation.ReadResearch)).Patch();
+        }
 
         internal static bool Owns(TechNode node) => node != null && owned.TryGetValue(node.Identifier, out var model) && ReferenceEquals(model, node);
         internal static bool Active(TechNode node) => Owns(node) && live.TryGetValue(node.Identifier, out var registration) && registration.IsRegistered;
@@ -28,6 +47,8 @@ namespace KingdomFoundation.Api
             registration.NativeNode = node;
             Apply(registration, definition);
             live[definition.Id] = registration;
+            EnsureReadResearchPatched();
+            lastSizedPlayer = null;
             EnsureCapacity(GamePlayer.Current);
             return node;
         }
@@ -98,10 +119,14 @@ namespace KingdomFoundation.Api
         }
         internal static void EnsureCapacity(GamePlayer player)
         {
-            if (player == null) return;
-            var flags = (bool[])PlayerFlags.GetValue(player);
-            if (flags.Length >= TechNode.Count) return;
-            Array.Resize(ref flags, TechNode.Count); PlayerFlags.SetValue(player, flags);
+            if (player == null || owned.Count == 0) return;
+            int needed = TechNode.Count;
+            if (ReferenceEquals(player, lastSizedPlayer) && lastSizedCount >= needed) return;
+            ref bool[] flags = ref PlayerFlagsRef(player);
+            if (flags != null && flags.Length < needed)
+                Array.Resize(ref flags, needed);
+            lastSizedPlayer = player;
+            lastSizedCount = needed;
         }
     }
 }

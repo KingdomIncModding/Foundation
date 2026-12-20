@@ -142,7 +142,9 @@ namespace KingdomFoundation.Api
             if (pipe == null)
                 return;
             global::KingdomFoundation.Api.FlowOperationsCounter counter = meters.GetOrCreateValue(pipe);
-            var second = Mathf.FloorToInt(Time.realtimeSinceStartup);
+            int second = global::KingdomFoundation.FoundationPlugin.FrameSecond;
+            if (second == 0)
+                second = Mathf.FloorToInt(Time.realtimeSinceStartup);
             var bucket = (second % 10 + 10) % 10;
             if (counter.BucketSeconds[bucket] != second)
             {

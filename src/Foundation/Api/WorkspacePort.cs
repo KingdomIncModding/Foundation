@@ -6,6 +6,11 @@ namespace KingdomFoundation.Api
     /// <summary>Opaque native input/output identity.</summary>
     public sealed class WorkspacePort
     {
+        private static readonly HarmonyLib.AccessTools.FieldRef<System.Collections.Generic.List<Assets.Source.Items.InventoryItem>, int> ListVersion =
+            HarmonyLib.AccessTools.FieldRefAccess<System.Collections.Generic.List<Assets.Source.Items.InventoryItem>, int>("_version");
+        private System.Collections.Generic.List<Assets.Source.Items.InventoryItem> observedBuffer;
+        private int observedVersion;
+        private long bufferRevision;
         private static readonly ConditionalWeakTable<FlowIO,WorkspacePort> Cache = new ConditionalWeakTable<FlowIO,WorkspacePort>();
         internal static WorkspacePort Wrap(FlowIO native) => native==null ? null : Cache.GetValue(native,value=>new WorkspacePort(value));
         internal FlowIO Native { get; }
@@ -17,10 +22,30 @@ namespace KingdomFoundation.Api
         public UnityEngine.Behaviour World => Native.World;
         public void ClearBuffer()=>Native.BufferedItems.Clear();
         public int BufferedItemCount=>Native.BufferedItems?.Count ?? 0;
+        /// <summary>Changes when the native buffer or its item references change; item properties are observed separately.</summary>
+        public long BufferRevision
+        {
+            get
+            {
+                var buffer = Native.BufferedItems;
+                int version = buffer == null ? 0 : ListVersion(buffer);
+                if (!ReferenceEquals(buffer, observedBuffer) || version != observedVersion)
+                {
+                    observedBuffer = buffer;
+                    observedVersion = version;
+                    bufferRevision++;
+                }
+                return bufferRevision;
+            }
+        }
         public bool CanBuffer=>Native.CanBuffer;
         public GameInventoryItem AvailableItem=>Native is FlowOutput output ? GameInventoryItem.Wrap(output.AvailableItem) : null;
         public bool CanAcceptItem(GameInventoryItem item)=>Native is FlowInput input && input.CanAcceptItem(item?.Native);
         public WorkspaceObject Parent => Native.Parent==null ? null : GameWorkspaceAccess.Describe(Native.Parent);
+        /// <summary>Stable parent identity without resolving presentation data.</summary>
+        public WorkspaceObject ParentIdentity => Native.Parent == null ? null : GameWorkspaceAccess.IdentityFor(Native.Parent);
+        /// <summary>Compare parent identity without resolving display names, icons or catalog entries.</summary>
+        public bool BelongsTo(WorkspaceObject building) => building != null && ReferenceEquals(Native.Parent, building.Native);
         public WorkspacePipe ConnectedPipe => WorkspacePipe.Wrap(Native.ConnectedPipe);
         public void SetConnectedPipe(WorkspacePipe pipe) => Native.ConnectedPipe=pipe?.Native;
         private GameInventoryList buffer;

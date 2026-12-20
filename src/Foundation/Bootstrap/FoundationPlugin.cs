@@ -393,8 +393,14 @@ namespace KingdomFoundation
             enableDeveloperConsole = Config.Bind("Developer", "EnableConsole", false, "Enable the in-game Foundation inspector. Press F8 to show/hide. Disabled by default.");
         }
 
+        internal static float FrameRealtime { get; private set; }
+        internal static int FrameSecond { get; private set; }
+
         void Update()
         {
+            float rt = Time.realtimeSinceStartup;
+            FrameRealtime = rt;
+            FrameSecond = Mathf.FloorToInt(rt);
             FoundationApi.RuntimeInternal.Tick(Time.unscaledDeltaTime);
             MachineRuntime.Tick(Time.unscaledTime);
             // Signal getters are sampled on the game thread, never from worker threads.
@@ -563,11 +569,11 @@ namespace KingdomFoundation
                 GUILayout.Label(entry.TimestampUtc.ToString("HH:mm:ss") + " [" + entry.Level + "] " + entry.Owner + ": " + entry.Message);
         }
 
-        public const string Id = "urakka.kingdominc.foundation", Version = "0.14.7";
+        public const string Id = "urakka.kingdominc.foundation", Version = "0.14.11";
         internal static FoundationPlugin Instance;
         public static BepInEx.Configuration.ConfigEntry<string> NexusApiKeyConfig;
         internal Harmony hooks;
-        internal static bool Diagnostic => Environment.GetCommandLineArgs().Any(arg => arg == "-foundation-smoke" || arg == "-foundation-options-smoke");
+        internal static bool Diagnostic => Environment.GetCommandLineArgs().Any(arg => arg == "-foundation-smoke" || arg == "-foundation-options-smoke" || arg == "-foundation-modmanager-smoke");
 
         public static string GetNexusApiKey()
         {
@@ -602,12 +608,12 @@ namespace KingdomFoundation
                 typeof(global::KingdomFoundation.EmptyBounds),
                 typeof(global::KingdomFoundation.CustomIcon),
                 typeof(global::KingdomFoundation.FixedCosts),
-                typeof(global::KingdomFoundation.SaveNotifications),
-                typeof(global::KingdomFoundation.ReadResearch)
+                typeof(global::KingdomFoundation.SaveNotifications)
             }
 
             )
                 hooks.CreateClassProcessor(type).Patch();
+            NativeResearch.SetHarmony(hooks);
             WorkspaceIntegration.Install(hooks);
             FlowIntegration.Install(hooks);
             SaveIntegration.Install(hooks);
@@ -627,6 +633,12 @@ namespace KingdomFoundation
             hooks.CreateClassProcessor(typeof(OptionsUIOnEnablePatch)).Patch();
             hooks.CreateClassProcessor(typeof(OptionsUIApplyPatch)).Patch();
             hooks.CreateClassProcessor(typeof(OptionsUICancelPatch)).Patch();
+            hooks.CreateClassProcessor(typeof(MainMenuUIStartModManagerPatch)).Patch();
+            hooks.CreateClassProcessor(typeof(MainMenuUIShowMainMenuModManagerPatch)).Patch();
+            hooks.CreateClassProcessor(typeof(MainMenuUIShowLoadGameModManagerPatch)).Patch();
+            hooks.CreateClassProcessor(typeof(MainMenuUIShowOptionsModManagerPatch)).Patch();
+            hooks.CreateClassProcessor(typeof(MainMenuUIShowKeyBindingsModManagerPatch)).Patch();
+            hooks.CreateClassProcessor(typeof(UIAlertWindowHideModManagerPatch)).Patch();
             if (Diagnostic)
             {
                 // GameRoot can be isolated, but Unity's persistentDataPath remains
@@ -637,7 +649,12 @@ namespace KingdomFoundation
                 IsolateSmokeSaves();
                 InstallDiagnostics();
                 Application.runInBackground = true;
-                StartCoroutine(Environment.GetCommandLineArgs().Contains("-foundation-options-smoke") ? new OptionsMenuChecks().Run() : RuntimeCheck());
+                var cliArgs = Environment.GetCommandLineArgs();
+                StartCoroutine(cliArgs.Contains("-foundation-modmanager-smoke")
+                    ? new ModManagerChecks().Run()
+                    : cliArgs.Contains("-foundation-options-smoke")
+                        ? new OptionsMenuChecks().Run()
+                        : RuntimeCheck());
             }
 
             Logger.LogInfo("Foundation " + Version + ": native game services, content, quests, dungeons, wars, economy, IO, UI, events and SDK ready.");
@@ -693,6 +710,8 @@ namespace KingdomFoundation
                 Destroy(tabs);
             foreach (var menu in Resources.FindObjectsOfTypeAll<FoundationConfigMenu>())
                 Destroy(menu);
+            foreach (var modManager in Resources.FindObjectsOfTypeAll<MainMenuModManagerUI>())
+                Destroy(modManager);
             hooks?.UnpatchSelf();
             GameExecutionHooks.Shutdown();
             FoundationApi.GameHooksInternal.Shutdown();
@@ -799,7 +818,22 @@ namespace KingdomFoundation
         void FinishModBarChecks(string directory)
         {
             testedBar.StepSlide(ModBarHost.SlideDuration);
-            Check(Mathf.Approximately(testedBar.SlideProgress, 0f) && Mathf.Approximately(testedBar.Bar.anchoredPosition.y, ModBarHost.Height) && testedBar.ToggleButton.gameObject.activeInHierarchy, "Collapsed Mod Bar finishes sliding out of view while keeping the top-center chevron button accessible");
+            Check(Mathf.Approximately(testedBar.SlideProgress, 0f), "Collapsed Mod Bar slide reaches zero: " + testedBar.SlideProgress.ToString("R"));
+            Check(Mathf.Approximately(testedBar.Bar.anchoredPosition.y, ModBarHost.Height), "Collapsed Mod Bar reaches its hidden position: " + testedBar.Bar.anchoredPosition.y.ToString("R"));
+            Check(testedBar.ToggleButton.gameObject.activeInHierarchy, "Collapsed Mod Bar keeps the top-center chevron button accessible");
+            // Reproduce the sub-pixel settling case independent of frame timing.
+            testedBar.Bar.anchoredPosition = new Vector2(0, ModBarHost.Height - .003f);
+            testedBar.SetExpanded(true);
+            testedBar.StepSlide(.001f);
+            testedBar.SetExpanded(false);
+            testedBar.StepSlide(ModBarHost.SlideDuration);
+            Check(testedBar.Bar.anchoredPosition.y == ModBarHost.Height, "Collapsed Mod Bar snaps the final sub-pixel animation step exactly to its endpoint");
+            var uiAccess = (GameUiAccess)FoundationApi.UiAccess;
+            int searches = uiAccess.ModBarSearches;
+            bool sameBounds = true;
+            for (int i = 0; i < 1000; i++)
+                sameBounds &= FoundationApi.UiAccess.ModBarBounds == testedBar.Clip;
+            Check(sameBounds && uiAccess.ModBarSearches <= searches + 1, "One thousand Mod Bar bounds reads retain HUD identity with at most one hierarchy search");
             PointerClick(testedBar.ToggleButton);
             testedBar.StepSlide(0.05f);
             Check(testedBar.IsExpanded && testedBar.ToggleButton.GetComponentInChildren<TMP_Text>().text == "^" && testedBar.SlideProgress > 0f && testedBar.SlideProgress < 1f, "Clicking the chevron again slides the Mod Bar smoothly back into view");

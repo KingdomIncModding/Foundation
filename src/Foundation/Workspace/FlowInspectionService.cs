@@ -36,10 +36,24 @@ namespace KingdomFoundation.Api
 
         // Isolate subscriber exceptions: a third-party callback must not prevent
         // native Pipe.Connect/DisconnectPipe from completing.
-        internal void RaiseConnected(FlowPipe pipe) => Raise(PipeConnected, new FlowPipeSnapshot(pipe));
-        internal void RaiseDisconnected(FlowPipeSnapshot snapshot) => Raise(PipeDisconnected, snapshot);
+        internal void RaiseConnected(FlowPipe pipe)
+        {
+            var handlers = PipeConnected;
+            if (handlers != null)
+                Raise(handlers, new FlowPipeSnapshot(pipe));
+        }
+        internal void RaiseDisconnected(FlowPipeSnapshot snapshot)
+        {
+            var handlers = PipeDisconnected;
+            if (handlers != null)
+                Raise(handlers, snapshot);
+        }
         internal void RaiseItemTransferred(FlowPipe pipe, InventoryItem item)
-            => RaiseTransfer(ItemTransferred, new FlowItemTransferSnapshot(pipe, item));
+        {
+            var handlers = ItemTransferred;
+            if (handlers != null)
+                RaiseTransfer(handlers, new FlowItemTransferSnapshot(pipe, item));
+        }
 
         private static void RaiseTransfer(Action<FlowItemTransferSnapshot> handlers, FlowItemTransferSnapshot snapshot)
         {

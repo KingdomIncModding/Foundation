@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -65,11 +66,14 @@ namespace KingdomFoundation.Api
         private readonly HashSet<string> knownHooks = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> unavailableHooks = new HashSet<string>(StringComparer.Ordinal);
         private readonly Dictionary<(string ModId, string HookId), HookFaultState> faultStates = new Dictionary<(string, string), HookFaultState>();
+        private readonly Dictionary<string, List<(Harmony Harmony, MethodBase Method)>> pendingBindings = new Dictionary<string, List<(Harmony, MethodBase)>>(StringComparer.Ordinal);
+        private readonly HashSet<string> patchedHooks = new HashSet<string>(StringComparer.Ordinal);
         private long nextSequence;
         private Func<DateTime> utcNow = () => DateTime.UtcNow;
 
-        private static readonly Dictionary<MethodBase, string> Targets = new Dictionary<MethodBase, string>();
-        private static readonly Dictionary<MethodBase, int[]> MutableArgsByMethod = new Dictionary<MethodBase, int[]>();
+        private static readonly ConcurrentDictionary<MethodBase, string> Targets = new ConcurrentDictionary<MethodBase, string>();
+        private static readonly ConcurrentDictionary<MethodBase, HookSlot> PatchedSlots = new ConcurrentDictionary<MethodBase, HookSlot>();
+        private static readonly ConcurrentDictionary<MethodBase, int[]> MutableArgsByMethod = new ConcurrentDictionary<MethodBase, int[]>();
 
         internal static bool StrictFailFast =>
             string.Equals(Environment.GetEnvironmentVariable("FOUNDATION_STRICT_HOOKS"), "1", StringComparison.Ordinal);
@@ -183,7 +187,13 @@ namespace KingdomFoundation.Api
                 (GameHookPoints.JunctionPointerEnter, AccessTools.Method(typeof(WorldFlowManifold), nameof(WorldFlowManifold.OnPointerEnter))),
                 (GameHookPoints.JunctionPointerExit, AccessTools.Method(typeof(WorldFlowCollector), nameof(WorldFlowCollector.OnPointerExit))),
                 (GameHookPoints.JunctionPointerExit, AccessTools.Method(typeof(WorldFlowDistributor), nameof(WorldFlowDistributor.OnPointerExit))),
-                (GameHookPoints.JunctionPointerExit, AccessTools.Method(typeof(WorldFlowManifold), nameof(WorldFlowManifold.OnPointerExit)))
+                (GameHookPoints.JunctionPointerExit, AccessTools.Method(typeof(WorldFlowManifold), nameof(WorldFlowManifold.OnPointerExit))),
+                (GameHookPoints.StockpileStarted, AccessTools.Method(typeof(WorldFlowStockpile), "Start")),
+                (GameHookPoints.StockpileToggleSettings, AccessTools.Method(typeof(WorldFlowStockpile), nameof(WorldFlowStockpile.ToggleCapacitySlider))),
+                (GameHookPoints.StockpileUpdateSlider, AccessTools.Method(typeof(WorldFlowStockpile), nameof(WorldFlowStockpile.UpdateSlider))),
+                (GameHookPoints.StockpileSliderReleased, AccessTools.Method(typeof(WorldFlowStockpile), nameof(WorldFlowStockpile.SliderReleased))),
+                (GameHookPoints.StockpileTooltip, AccessTools.Method(typeof(WorldFlowStockpile), nameof(WorldFlowStockpile.AddTooltipCustomContent))),
+                (GameHookPoints.StockpileConstructed, AccessTools.Constructor(typeof(Assets.Source.Flow.Elements.Stockpile), Type.EmptyTypes))
             };
             foreach (var binding in bindings)
                 Bind(harmony, binding.Id, binding.Method, strict);
@@ -227,22 +237,69 @@ namespace KingdomFoundation.Api
 
             Targets[method] = id;
             var returnType = (method as MethodInfo)?.ReturnType ?? typeof(void);
+            var parameters = method.GetParameters();
+            var mutableIndices = Array.Empty<int>();
+            if (returnType == typeof(void) && !method.IsStatic && parameters.Length == 1)
+            {
+                if (parameters[0].ParameterType == typeof(int)) { mutableIndices = new[] { 0 }; }
+                else if (parameters[0].ParameterType == typeof(bool)) { mutableIndices = new[] { 0 }; }
+            }
+            if (id == GameHookPoints.GridSnap) { mutableIndices = new[] { 0, 1 }; }
+            MutableArgsByMethod[method] = mutableIndices;
+
+            if (harmony == null)
+                return;
+
+            lock (gate)
+            {
+                if (!pendingBindings.TryGetValue(id, out var list))
+                {
+                    list = new List<(Harmony, MethodBase)>();
+                    pendingBindings[id] = list;
+                }
+                list.Add((harmony, method));
+                if (patchedHooks.Contains(id) || (slots.TryGetValue(id, out var existingSlot) && existingSlot.HasAny))
+                    PatchMethodLocked(id, harmony, method);
+            }
+        }
+
+        private void EnsurePatchedLocked(string id)
+        {
+            if (patchedHooks.Contains(id))
+                return;
+            patchedHooks.Add(id);
+            if (!pendingBindings.TryGetValue(id, out var list))
+                return;
+            for (int i = 0; i < list.Count; i++)
+                PatchMethodLocked(id, list[i].Harmony, list[i].Method);
+        }
+
+        private void PatchMethodLocked(string id, Harmony harmony, MethodBase method)
+        {
+            if (PatchedSlots.ContainsKey(method))
+                return;
+            if (!slots.TryGetValue(id, out var slot))
+            {
+                slot = new HookSlot();
+                slots[id] = slot;
+            }
+            PatchedSlots[method] = slot;
+
+            var returnType = (method as MethodInfo)?.ReturnType ?? typeof(void);
             string prefixName = returnType == typeof(void)
                 ? (method.IsStatic ? nameof(BeforeStatic) : nameof(Before))
                 : (method.IsStatic ? nameof(BeforeStaticResult) : nameof(BeforeResult));
             string postfixName = returnType == typeof(void) ? nameof(After) : nameof(AfterResult);
             var parameters = method.GetParameters();
-            var mutableIndices = Array.Empty<int>();
+            if (!method.IsStatic && parameters.Length == 0)
+                prefixName = returnType == typeof(void) ? nameof(BeforeNoArguments) : nameof(BeforeNoArgumentsResult);
             if (returnType == typeof(void) && !method.IsStatic && parameters.Length == 1)
             {
-                if (parameters[0].ParameterType == typeof(int)) { prefixName = nameof(BeforeInt); mutableIndices = new[] { 0 }; }
-                else if (parameters[0].ParameterType == typeof(bool)) { prefixName = nameof(BeforeBool); mutableIndices = new[] { 0 }; }
+                if (parameters[0].ParameterType == typeof(int)) { prefixName = nameof(BeforeInt); }
+                else if (parameters[0].ParameterType == typeof(bool)) { prefixName = nameof(BeforeBool); }
             }
-            if (id == GameHookPoints.GridSnap) { prefixName = nameof(BeforeGrid); mutableIndices = new[] { 0, 1 }; }
-            MutableArgsByMethod[method] = mutableIndices;
-
-            if (harmony == null)
-                return;
+            if (id == GameHookPoints.GridSnap) { prefixName = nameof(BeforeGrid); }
+            if (id == GameHookPoints.PortAcceptance || id == GameHookPoints.PortDelivery) prefixName = nameof(BeforePortItem);
 
             var prefix = AccessTools.Method(typeof(GameHookRegistry), prefixName);
             var postfix = AccessTools.Method(typeof(GameHookRegistry), postfixName);
@@ -263,12 +320,18 @@ namespace KingdomFoundation.Api
                 knownHooks.Clear();
                 unavailableHooks.Clear();
                 faultStates.Clear();
+                pendingBindings.Clear();
+                patchedHooks.Clear();
                 Targets.Clear();
+                PatchedSlots.Clear();
                 MutableArgsByMethod.Clear();
             }
         }
 
         public IDisposable Subscribe(string modId, string hookId, Action<GameHookCall> before = null, Action<GameHookCall> after = null, int priority = 0)
+            => SubscribeCore(modId, hookId, before, after, priority, null);
+
+        private IDisposable SubscribeCore(string modId, string hookId, Action<GameHookCall> before, Action<GameHookCall> after, int priority, Func<bool> isInterested)
         {
             if (string.IsNullOrWhiteSpace(modId)) throw new ArgumentException("A mod identifier is required.", nameof(modId));
             if (before == null && after == null) throw new ArgumentException("At least one handler is required.");
@@ -276,7 +339,7 @@ namespace KingdomFoundation.Api
             {
                 if (!knownHooks.Contains(hookId)) throw new ArgumentException("Unknown Foundation hook: " + hookId, nameof(hookId));
                 if (unavailableHooks.Contains(hookId)) throw new MissingMethodException("Foundation game hook is unavailable in this game build: " + hookId);
-                var entry = new GameHookSubscription(this) { ModId = modId, HookId = hookId, Before = before, After = after, Priority = priority, Sequence = ++nextSequence };
+                var entry = new GameHookSubscription(this) { ModId = modId, HookId = hookId, Before = before, After = after, Priority = priority, Sequence = ++nextSequence, IsInterested = isInterested };
                 if (!slots.TryGetValue(hookId, out var slot))
                 {
                     slot = new HookSlot();
@@ -284,8 +347,16 @@ namespace KingdomFoundation.Api
                 }
                 slot.All.Add(entry);
                 slot.Rebuild();
+                EnsurePatchedLocked(hookId);
                 return entry;
             }
+        }
+
+        public IDisposable SubscribeWhen(string modId, string hookId, Func<bool> isInterested, Action<GameHookCall> before = null,
+            Action<GameHookCall> after = null, int priority = 0)
+        {
+            if (isInterested == null) throw new ArgumentNullException(nameof(isInterested));
+            return SubscribeCore(modId, hookId, before, after, priority, isInterested);
         }
 
         internal void Remove(GameHookSubscription entry)
@@ -300,8 +371,11 @@ namespace KingdomFoundation.Api
         public IDisposable SubscribeFiltered(string modId, string hookId, GameHookFilter filter, Action<GameHookCall> before = null, Action<GameHookCall> after = null, int priority = 0)
         {
             if (filter == null) throw new ArgumentNullException(nameof(filter));
-            if (hookId != GameHookPoints.PlayerHasResearch && hookId != GameHookPoints.ResearchCost)
-                throw new ArgumentException("This hook does not yet expose stable research identifier filters.", nameof(hookId));
+            bool researchHook = hookId == GameHookPoints.PlayerHasResearch || hookId == GameHookPoints.ResearchCost;
+            bool portHook = hookId == GameHookPoints.PortAcceptance || hookId == GameHookPoints.PortDelivery || hookId == GameHookPoints.PortConsumed;
+            if ((!researchHook && !portHook) || (!researchHook && (filter.SubjectId != null || filter.ArgumentId != null))
+                || (!portHook && filter.ParentTypeId != null))
+                throw new ArgumentException("This hook does not expose the requested stable identifier filter.", nameof(hookId));
             lock (gate)
             {
                 if (!knownHooks.Contains(hookId)) throw new ArgumentException("Unknown Foundation hook: " + hookId, nameof(hookId));
@@ -314,6 +388,7 @@ namespace KingdomFoundation.Api
                 }
                 slot.All.Add(entry);
                 slot.Rebuild();
+                EnsurePatchedLocked(hookId);
                 return entry;
             }
         }
@@ -321,7 +396,17 @@ namespace KingdomFoundation.Api
         private static bool Matches(GameHookSubscription entry, object subject, object[] arguments)
         {
             if (!entry.Active) return false;
+            if (entry.IsInterested != null)
+            {
+                try { if (!entry.IsInterested()) return false; }
+                catch (Exception error)
+                {
+                    FoundationApi.GameHooksInternal.RecordSubscriberFailure(entry.ModId, entry.HookId, error);
+                    return false;
+                }
+            }
             if (entry.Filter == null) return true;
+            if (entry.Filter.ParentTypeId != null && (!(subject is FlowIO port) || port.Parent?.ElementType != entry.Filter.ParentTypeId)) return false;
             if (entry.Filter.SubjectId != null && (!(subject is TechNode research) || research.Identifier != entry.Filter.SubjectId)) return false;
             if (entry.Filter.ArgumentId != null && (arguments.Length == 0 || !(arguments[0] is TechNode argument) || argument.Identifier != entry.Filter.ArgumentId)) return false;
             return true;
@@ -356,8 +441,12 @@ namespace KingdomFoundation.Api
             }
         }
 
+        private volatile bool hasAnyFaults;
+
         void RecordSubscriberSuccess(string modId, string hookId)
         {
+            if (!hasAnyFaults)
+                return;
             HookFaultState recovered = null;
             long priorConsecutive = 0;
             lock (gate)
@@ -387,6 +476,7 @@ namespace KingdomFoundation.Api
 
             lock (gate)
             {
+                hasAnyFaults = true;
                 if (!faultStates.TryGetValue((modId, hookId), out var state))
                 {
                     state = new HookFaultState();
@@ -423,31 +513,32 @@ namespace KingdomFoundation.Api
         }
 
         private static bool Before(object __instance, object[] __args, MethodBase __originalMethod, out GameHookCall __state)
-        {
-            var registry = FoundationApi.GameHooksInternal;
-            var id = Targets[__originalMethod];
-            bool subscribed = false;
-            HookSlot slot = null;
-            lock (registry.gate)
-                registry.slots.TryGetValue(id, out slot);
+            => BeforeCore(__instance, __args, __originalMethod, out __state);
 
-            if (slot != null)
+        private static bool BeforeCore(object __instance, object[] __args, MethodBase __originalMethod, out GameHookCall __state, object portItem = null, bool capturePortItem = false)
+        {
+            if (!PatchedSlots.TryGetValue(__originalMethod, out var slot) || !slot.HasAny)
             {
-                var before = slot.BeforeSorted;
-                for (int i = 0; i < before.Length; i++)
-                    if (Matches(before[i], __instance, __args)) { subscribed = true; break; }
-                if (!subscribed)
-                {
-                    var after = slot.AfterSorted;
-                    for (int i = 0; i < after.Length; i++)
-                        if (Matches(after[i], __instance, __args)) { subscribed = true; break; }
-                }
+                __state = null;
+                return true;
+            }
+
+            bool subscribed = false;
+            var before = slot.BeforeSorted;
+            for (int i = 0; i < before.Length; i++)
+                if (Matches(before[i], __instance, __args)) { subscribed = true; break; }
+            if (!subscribed)
+            {
+                var after = slot.AfterSorted;
+                for (int i = 0; i < after.Length; i++)
+                    if (Matches(after[i], __instance, __args)) { subscribed = true; break; }
             }
 
             if (!subscribed) { __state = null; return true; }
+            if (capturePortItem) __args = new[] { portItem };
             MutableArgsByMethod.TryGetValue(__originalMethod, out var mutable);
             __state = new GameHookCall(__instance, __args, (__originalMethod as MethodInfo)?.ReturnType ?? typeof(void), mutable);
-            registry.Dispatch(id, __state, false);
+            FoundationApi.GameHooksInternal.DispatchSlot(Targets[__originalMethod], slot, __state, false);
             return !__state.IsCancelled;
         }
 
@@ -455,11 +546,45 @@ namespace KingdomFoundation.Api
         {
             if (__state == null) return;
             __state.OriginalRan = __runOriginal;
-            FoundationApi.GameHooksInternal.Dispatch(Targets[__originalMethod], __state, true);
+            if (PatchedSlots.TryGetValue(__originalMethod, out var slot))
+                FoundationApi.GameHooksInternal.DispatchSlot(Targets[__originalMethod], slot, __state, true);
+        }
+
+        private void DispatchSlot(string id, HookSlot slot, GameHookCall call, bool after)
+        {
+            var snapshot = after ? slot.AfterSorted : slot.BeforeSorted;
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                var entry = snapshot[i];
+                if (!Matches(entry, call.NativeSubject, call.NativeArguments))
+                    continue;
+                try
+                {
+                    (after ? entry.After : entry.Before).Invoke(call);
+                    RecordSubscriberSuccess(entry.ModId, id);
+                }
+                catch (Exception error)
+                {
+                    RecordSubscriberFailure(entry.ModId, id, error);
+                }
+            }
         }
 
         private static bool BeforeStatic(object[] __args, MethodBase __originalMethod, out GameHookCall __state)
             => Before(null, __args, __originalMethod, out __state);
+
+        private static bool BeforeNoArguments(object __instance, MethodBase __originalMethod, out GameHookCall __state)
+            => Before(__instance, Array.Empty<object>(), __originalMethod, out __state);
+
+        private static bool BeforeNoArgumentsResult<T>(object __instance, MethodBase __originalMethod, ref T __result, out GameHookCall __state)
+            => BeforeResult(__instance, Array.Empty<object>(), __originalMethod, ref __result, out __state);
+
+        private static bool BeforePortItem(object __instance, Assets.Source.Items.InventoryItem __0, MethodBase __originalMethod, ref bool __result, out GameHookCall __state)
+        {
+            bool run = BeforeCore(__instance, Array.Empty<object>(), __originalMethod, out __state, __0, true);
+            if (!run && __state?.HasResult == true) __result = (bool)__state.ResultValue;
+            return run;
+        }
 
         // HarmonyX supplies __args as an observation array in this game build.
         // Explicit ref parameters are required to propagate framework argument edits.

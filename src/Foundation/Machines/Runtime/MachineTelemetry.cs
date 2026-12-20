@@ -16,14 +16,16 @@ namespace KingdomFoundation.Machines
 
         private readonly Dictionary<FlowPipe, Sample> _samples = new Dictionary<FlowPipe, Sample>();
         private readonly List<Action<MachineTransferEvent>> _listeners = new List<Action<MachineTransferEvent>>();
+        private Action<MachineTransferEvent>[] _listenerSnapshot = Array.Empty<Action<MachineTransferEvent>>();
+
         private sealed class CallbackToken : IDisposable
         {
-            private readonly List<Action<MachineTransferEvent>> _listeners;
+            private readonly MachineTelemetry _owner;
             private readonly Action<MachineTransferEvent> _action;
             private bool _disposed;
-            public CallbackToken(List<Action<MachineTransferEvent>> listeners, Action<MachineTransferEvent> action)
+            public CallbackToken(MachineTelemetry owner, Action<MachineTransferEvent> action)
             {
-                _listeners = listeners;
+                _owner = owner;
                 _action = action;
             }
 
@@ -33,8 +35,14 @@ namespace KingdomFoundation.Machines
                 if (_disposed)
                     return;
                 _disposed = true;
-                _listeners.Remove(_action);
+                _owner.RemoveListener(_action);
             }
+        }
+
+        private void RemoveListener(Action<MachineTransferEvent> action)
+        {
+            if (_listeners.Remove(action))
+                _listenerSnapshot = _listeners.Count == 0 ? Array.Empty<Action<MachineTransferEvent>>() : _listeners.ToArray();
         }
 
         public IDisposable ObserveTransfers(Action<MachineTransferEvent> observer)
@@ -43,7 +51,8 @@ namespace KingdomFoundation.Machines
             if (observer == null)
                 throw new ArgumentNullException(nameof(observer));
             _listeners.Add(observer);
-            return new CallbackToken(_listeners, observer);
+            _listenerSnapshot = _listeners.ToArray();
+            return new CallbackToken(this, observer);
         }
 
         internal void OnTransfer(FlowPipe pipe)
@@ -56,15 +65,22 @@ namespace KingdomFoundation.Machines
                 _samples.Add(pipe, sample);
             }
 
-            float now = Time.realtimeSinceStartup;
+            float now = global::KingdomFoundation.FoundationPlugin.FrameRealtime;
+            if (now <= 0f)
+                now = Time.realtimeSinceStartup;
             sample.Total++;
             sample.Recent.Enqueue(now);
             Prune(sample, now);
+
+            var snapshot = _listenerSnapshot;
+            if (snapshot.Length == 0)
+                return;
+
             var evt = new MachineTransferEvent(pipe.ConnectedOutput.Parent.Guid, pipe.ConnectedInput.Parent.Guid, sample.Total, sample.Recent.Count / 5.0);
-            foreach (var cb in _listeners.ToArray())
+            for (int i = 0; i < snapshot.Length; i++)
                 try
                 {
-                    cb(evt);
+                    snapshot[i](evt);
                 }
                 catch (Exception ex)
                 {
@@ -91,6 +107,12 @@ namespace KingdomFoundation.Machines
             return true;
         }
 
+        internal void RemovePipe(FlowPipe pipe)
+        {
+            if (pipe != null)
+                _samples.Remove(pipe);
+        }
+
         internal void ClearWorld()
         {
             _samples.Clear();
@@ -100,6 +122,7 @@ namespace KingdomFoundation.Machines
         {
             _samples.Clear();
             _listeners.Clear();
+            _listenerSnapshot = Array.Empty<Action<MachineTransferEvent>>();
         }
 
         internal void PruneDeadPipes()

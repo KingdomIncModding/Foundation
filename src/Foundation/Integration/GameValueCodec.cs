@@ -8,7 +8,7 @@ namespace KingdomFoundation.Api
         internal static object Wrap(object value)
         {
             if (value==null || value is Component) return value;
-            if(value is Assets.Source.Player.Currency currency)return (GameCurrency)System.Enum.Parse(typeof(GameCurrency),currency.ToString());
+            if(value is Assets.Source.Player.Currency currency)return GameCurrencyMap.Wrap(currency);
             if(value is Assets.Source.Adventure.WarType war)return GameWar.Wrap(war);
             if(value is Assets.Source.Adventure.WarProgress progress)return GameWarProgress.Wrap(progress);
             if (value is FlowDiagram workspace) return GameWorkspace.Wrap(workspace);
@@ -30,7 +30,7 @@ namespace KingdomFoundation.Api
         }
         internal static object Unwrap(object value)
         {
-            if(value is GameCurrency currency)return GameCurrencyMap.Resolve(currency.ToString());
+            if(value is GameCurrency currency)return GameCurrencyMap.Resolve(currency);
             if(value is GameWar war)return war.Native;
             if(value is GameWarProgress progress)return progress.Native;
             if (value is GameWorkspace workspace) return workspace.Native;

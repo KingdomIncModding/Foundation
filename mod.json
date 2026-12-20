@@ -1,9 +1,9 @@
 {
   "id": "Foundation",
   "name": "Foundation",
-  "version": "0.14.7",
+  "version": "0.14.11",
   "author": "Urakka",
-  "description": "For Kingdom Inc game version 1.0.14. Shared modding framework providing native game APIs, mod content registration, research, machine integration, UI, events, services, and save support. Matching Foundation SDK available separately.",
+  "description": "For Kingdom Inc game version 1.0.15. Shared modding framework providing native game APIs, mod content registration, research, machine integration, UI, events, services, and save support. Matching Foundation SDK available separately.",
   "repository": {
     "platform": "GitHub",
     "owner": "KingdomIncModding",
@@ -29,8 +29,8 @@
       "tagsVerified": true,
       "requirementsVerified": true,
       "sdkFileId": 8314821,
-      "runtimeVersionId": "46785078755520",
-      "sdkVersionId": "46785078755522"
+      "runtimeVersionId": "46785078755529",
+      "sdkVersionId": "46785078755530"
     }
   },
   "development": {

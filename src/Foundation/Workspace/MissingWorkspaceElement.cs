@@ -35,6 +35,7 @@ namespace KingdomFoundation.Api
             Size = new Vector2Int(256, 128);
             Description = "This node belongs to an unavailable mod. Reinstall that mod to restore functionality.";
             missingTypes[typeId] = Size;
+            global::KingdomFoundation.FlowIntegration.EnsureMissingPipePaused();
         }
         internal static bool IsMissing(string id) => id != null && missingTypes.ContainsKey(id);
         internal static Vector2Int GetSize(string id) => missingTypes.TryGetValue(id, out var size) ? size : new Vector2Int(256, 128);

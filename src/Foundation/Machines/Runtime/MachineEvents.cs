@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using Assets.Source.Flow;
 using Assets.Source.Player;
 
@@ -17,17 +18,21 @@ namespace KingdomFoundation.Machines
         }
 
         private readonly Dictionary<string, View> _previous = new Dictionary<string, View>();
+        private readonly Dictionary<string, View> _current = new Dictionary<string, View>();
         private readonly List<Action<MachineChangeEvent>> _observers = new List<Action<MachineChangeEvent>>();
+        private Action<MachineChangeEvent>[] _observerSnapshot = Array.Empty<Action<MachineChangeEvent>>();
+        private readonly StringBuilder _sb = new StringBuilder(256);
         private GamePlayer _lastPlayer;
         private bool _initialized;
+
         private sealed class Token : IDisposable
         {
-            private readonly List<Action<MachineChangeEvent>> _list;
+            private readonly MachineEvents _owner;
             private readonly Action<MachineChangeEvent> _observer;
             private bool _disposed;
-            public Token(List<Action<MachineChangeEvent>> list, Action<MachineChangeEvent> observer)
+            public Token(MachineEvents owner, Action<MachineChangeEvent> observer)
             {
-                _list = list;
+                _owner = owner;
                 _observer = observer;
             }
 
@@ -37,7 +42,21 @@ namespace KingdomFoundation.Machines
                 if (_disposed)
                     return;
                 _disposed = true;
-                _list.Remove(_observer);
+                _owner.Unsubscribe(_observer);
+            }
+        }
+
+        private void Unsubscribe(Action<MachineChangeEvent> observer)
+        {
+            if (_observers.Remove(observer))
+            {
+                _observerSnapshot = _observers.Count == 0 ? Array.Empty<Action<MachineChangeEvent>>() : _observers.ToArray();
+                if (_observers.Count == 0)
+                {
+                    _previous.Clear();
+                    _current.Clear();
+                    _initialized = false;
+                }
             }
         }
 
@@ -46,19 +65,26 @@ namespace KingdomFoundation.Machines
             MachineThread.Verify();
             if (observer == null)
                 throw new ArgumentNullException(nameof(observer));
+            bool wasEmpty = _observers.Count == 0;
             _observers.Add(observer);
-            return new Token(_observers, observer);
+            _observerSnapshot = _observers.ToArray();
+            if (wasEmpty && !_initialized && MachineThread.Player != null)
+                Scan();
+            return new Token(this, observer);
         }
 
         private void Publish(MachineChangeKind type, string guid, View view)
         {
             if (view == null || view.Native == null)
                 return;
+            var snapshot = _observerSnapshot;
+            if (snapshot.Length == 0)
+                return;
             var evt = new MachineChangeEvent(type, new MachineIdentity(guid, view.Flow), view.Native.ElementType);
-            foreach (var observer in _observers.ToArray())
+            for (int i = 0; i < snapshot.Length; i++)
                 try
                 {
-                    observer(evt);
+                    snapshot[i](evt);
                 }
                 catch (Exception ex)
                 {
@@ -72,36 +98,40 @@ namespace KingdomFoundation.Machines
             if (!ReferenceEquals(player, _lastPlayer))
             {
                 _previous.Clear();
+                _current.Clear();
                 _initialized = false;
                 _lastPlayer = player;
                 FoundationMachineApi.Telemetry.ClearWorld();
             }
 
-            if (player == null)
+            if (player == null || _observers.Count == 0)
                 return;
-            var current = new Dictionary<string, View>();
+
+            _current.Clear();
             for (int flowIndex = 0; flowIndex < player.Flows.Count; flowIndex++)
             {
-                foreach (var el in player.Flows[flowIndex].Elements)
+                var elements = player.Flows[flowIndex].Elements;
+                for (int i = 0; i < elements.Count; i++)
                 {
+                    var el = elements[i];
                     if (el == null || string.IsNullOrEmpty(el.Guid))
                         continue;
-                    if (current.ContainsKey(el.Guid))
+                    if (_current.ContainsKey(el.Guid))
                     {
                         MachineRuntime.LogWarning("Duplicate native GUID in active kingdom: " + el.Guid);
                         continue;
                     }
 
-                    current.Add(el.Guid, new View { Native = el, Flow = flowIndex, State = Fingerprint(el), Layout = PortLayout(el) });
+                    _current.Add(el.Guid, new View { Native = el, Flow = flowIndex, State = Fingerprint(el), Layout = PortLayout(el) });
                 }
             }
 
             if (_initialized)
             {
                 foreach (var pair in _previous)
-                    if (!current.ContainsKey(pair.Key))
+                    if (!_current.ContainsKey(pair.Key))
                         Publish(MachineChangeKind.Removed, pair.Key, pair.Value);
-                foreach (var pair in current)
+                foreach (var pair in _current)
                 {
                     if (!_previous.TryGetValue(pair.Key, out View old))
                     {
@@ -126,78 +156,98 @@ namespace KingdomFoundation.Machines
             }
 
             _previous.Clear();
-            foreach (var p in current)
+            foreach (var p in _current)
                 _previous.Add(p.Key, p.Value);
+            _current.Clear();
             _initialized = true;
-            FoundationMachineApi.Telemetry.PruneDeadPipes();
         }
 
-        private static string PortLayout(FlowElement el)
+        private string PortLayout(FlowElement el)
         {
-            // Only structural port layout. FlowElement is reference-identical across polls.
-            var state = el.Inputs.Count + "|" + el.Outputs.Count;
-            foreach (var port in el.Inputs)
-                state += "|in:" + port.ParentIndex + ":" + port.ConnectedPipe?.ConnectedOutput?.Parent?.Guid + ":" + port.ConnectedPipe?.ConnectedOutput?.ParentIndex;
-            foreach (var port in el.Outputs)
-                state += "|out:" + port.ParentIndex + ":" + port.ConnectedPipe?.ConnectedInput?.Parent?.Guid + ":" + port.ConnectedPipe?.ConnectedInput?.ParentIndex;
-            return state;
+            _sb.Clear();
+            _sb.Append(el.Inputs.Count).Append('|').Append(el.Outputs.Count);
+            for (int i = 0; i < el.Inputs.Count; i++)
+            {
+                var port = el.Inputs[i];
+                var output = port.ConnectedPipe?.ConnectedOutput;
+                _sb.Append("|in:").Append(port.ParentIndex).Append(':');
+                if (output != null)
+                    _sb.Append(output.Parent?.Guid).Append(':').Append(output.ParentIndex);
+                else
+                    _sb.Append(':');
+            }
+            for (int i = 0; i < el.Outputs.Count; i++)
+            {
+                var port = el.Outputs[i];
+                var input = port.ConnectedPipe?.ConnectedInput;
+                _sb.Append("|out:").Append(port.ParentIndex).Append(':');
+                if (input != null)
+                    _sb.Append(input.Parent?.Guid).Append(':').Append(input.ParentIndex);
+                else
+                    _sb.Append(':');
+            }
+            return _sb.ToString();
         }
 
-        private static string Fingerprint(FlowElement el)
+        private string Fingerprint(FlowElement el)
         {
-            // Snapshot the actual properties whose mutation is controlled by game/UI.
-            string v = el.Position.x + "," + el.Position.y + "|" + el.StackSize + "|" + el.Mirrored + "|" + el.Inputs.Count + "|" + el.Outputs.Count;
+            _sb.Clear();
+            _sb.Append(el.Position.x).Append(',').Append(el.Position.y)
+               .Append('|').Append(el.StackSize)
+               .Append('|').Append(el.Mirrored)
+               .Append('|').Append(el.Inputs.Count)
+               .Append('|').Append(el.Outputs.Count);
             if (el is Assets.Source.Flow.Elements.RecipeElement r)
-                v += "|recipe:" + r.Recipe?.Identifier;
+                _sb.Append("|recipe:").Append(r.Recipe?.Identifier);
             if (el is Assets.Source.Flow.Elements.ResourceElement res)
-                v += "|resource:" + res.Resource?.Identifier;
+                _sb.Append("|resource:").Append(res.Resource?.Identifier);
             if (el is Assets.Source.Flow.Elements.Forest forest)
-                v += "|forest:" + forest.SelectedResource?.Identifier;
+                _sb.Append("|forest:").Append(forest.SelectedResource?.Identifier);
             if (el is Assets.Source.Flow.Elements.Filter filter)
-                v += "|filter:" + filter.FilterType?.Identifier;
+                _sb.Append("|filter:").Append(filter.FilterType?.Identifier);
             if (el is Assets.Source.Flow.Elements.TrackSwitch sw)
-                v += "|switch:" + sw.SwitchPosition;
+                _sb.Append("|switch:").Append(sw.SwitchPosition);
             if (el is Assets.Source.Flow.Elements.Timer timer)
-                v += "|timer:" + timer.MaxTime;
+                _sb.Append("|timer:").Append(timer.MaxTime);
             if (el is Assets.Source.Flow.Elements.Refiner refiner)
-                v += "|mana:" + refiner.UseMana;
+                _sb.Append("|mana:").Append(refiner.UseMana);
             if (el is Assets.Source.Flow.Elements.Distributor distributor)
-                v += "|out:" + distributor.OutputCount;
+                _sb.Append("|out:").Append(distributor.OutputCount);
             if (el is Assets.Source.Flow.Elements.Collector collector)
-                v += "|in:" + collector.InputCount;
+                _sb.Append("|in:").Append(collector.InputCount);
             if (el is Assets.Source.Flow.Elements.Manifold manifold)
-                v += "|in:" + manifold.InputCount;
+                _sb.Append("|in:").Append(manifold.InputCount);
             if (el is Assets.Source.Flow.Elements.Stockpile pile)
-                v += "|capacity:" + pile.Capacity;
+                _sb.Append("|capacity:").Append(pile.Capacity);
             if (el is Assets.Source.Flow.Elements.Armory armory)
-                v += "|channel:" + armory.Channel + "|type:" + armory.OutputType?.Identifier;
+                _sb.Append("|channel:").Append(armory.Channel).Append("|type:").Append(armory.OutputType?.Identifier);
             if (el is Assets.Source.Flow.Elements.Portal portal)
-                v += "|portal:" + portal.Channel + ":" + portal.ChannelIndex + ":" + portal.IsOutput;
+                _sb.Append("|portal:").Append(portal.Channel).Append(':').Append(portal.ChannelIndex).Append(':').Append(portal.IsOutput);
             if (el is Assets.Source.Flow.Elements.QuestBoard quest)
-                v += "|quest:" + quest.SelectedQuest?.Quest?.Identifier;
+                _sb.Append("|quest:").Append(quest.SelectedQuest?.Quest?.Identifier);
             if (el is Assets.Source.Flow.Elements.Dungeon dung)
-                v += "|dungeon:" + dung.CurrentDungeon?.Dungeon?.Identifier;
+                _sb.Append("|dungeon:").Append(dung.CurrentDungeon?.Dungeon?.Identifier);
             if (el is Assets.Source.Flow.Elements.RequisitionOffice req)
-                v += "|contract:" + req.SelectedContract;
-            // Native settings whose changes were not previously captured.
-            // These reflect player configuration, not transient production state.
+                _sb.Append("|contract:").Append(req.SelectedContract);
             if (el is Assets.Source.Flow.Elements.Appraiser appraisal)
-                v += "|appraisal:" + appraisal.StatAppraised + ":" + appraisal.AppraiseType + ":" + appraisal.StatAmount;
+                _sb.Append("|appraisal:").Append(appraisal.StatAppraised).Append(':').Append(appraisal.AppraiseType).Append(':').Append(appraisal.StatAmount);
             if (el is Assets.Source.Flow.Elements.Accountant accountant)
-                v += "|accountant:" + accountant.CurrType + ":" + accountant.AppraiseType + ":" + accountant.CurrAmount;
+                _sb.Append("|accountant:").Append(accountant.CurrType).Append(':').Append(accountant.AppraiseType).Append(':').Append(accountant.CurrAmount);
             if (el is Assets.Source.Flow.Elements.WarEffort war)
-                v += "|war:" + war.WarType?.Identifier;
+                _sb.Append("|war:").Append(war.WarType?.Identifier);
             if (el is Assets.Source.Flow.Elements.Outfitter outfitter)
-                v += "|outfitterTimeout:" + outfitter.Timeout;
-            return v;
+                _sb.Append("|outfitterTimeout:").Append(outfitter.Timeout);
+            return _sb.ToString();
         }
 
         internal void Clear()
         {
             _previous.Clear();
+            _current.Clear();
             _lastPlayer = null;
             _initialized = false;
             _observers.Clear();
+            _observerSnapshot = Array.Empty<Action<MachineChangeEvent>>();
         }
     }
 }

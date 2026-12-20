@@ -255,6 +255,9 @@ namespace KingdomFoundation.Api
             var result = new List<WorkspaceObject>();
             if (!IsReady)
                 return result.AsReadOnly();
+            var active = FoundationApi.World.ActiveFlow;
+            var elements = new HashSet<FlowElement>(active.Elements);
+            var decorations = new HashSet<FlowDeco>(active.Decorations);
             var seen = new HashSet<object>();
             foreach (var collider in FlowColliderManager.Instance.GetOverlap(topLeft, size))
             {
@@ -262,7 +265,7 @@ namespace KingdomFoundation.Api
                     continue;
                 var flowCollider = collider.GetComponent<FlowCollider>();
                 var machine = collider.GetComponent<WorldFlowElement>() ?? flowCollider?.Element;
-                if (machine && machine.Element != null && FoundationApi.World.ActiveFlow.Elements.Contains(machine.Element))
+                if (machine && machine.Element != null && elements.Contains(machine.Element))
                 {
                     if (seen.Add(machine.Element))
                         result.Add(Describe(machine.Element));
@@ -270,7 +273,7 @@ namespace KingdomFoundation.Api
                 }
 
                 var deco = collider.GetComponent<WorldFlowDeco>() ?? flowCollider?.Deco;
-                if (deco && deco.Decoration != null && FoundationApi.World.ActiveFlow.Decorations.Contains(deco.Decoration) && seen.Add(deco.Decoration))
+                if (deco && deco.Decoration != null && decorations.Contains(deco.Decoration) && seen.Add(deco.Decoration))
                     result.Add(Describe(deco.Decoration));
             }
 

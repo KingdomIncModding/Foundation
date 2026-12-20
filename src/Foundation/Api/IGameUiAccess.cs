@@ -74,5 +74,10 @@ namespace KingdomFoundation.Api
         void PlaySound(GameUiSound sound);
         Sprite CurrencyIcon(string currencyId, int denomination = 0);
         string FormatNumber(long value);
+        void ToggleNativePopup(Component popup, bool visible, bool playSound = true);
+        bool IsNativePopupVisible(Component popup);
+        void AddTooltipSeparator(Component tooltip);
+        void AddTooltipTextLine(Component tooltip, string text);
+        void DelayWorkspaceInput();
     }
 }

@@ -24,8 +24,8 @@ namespace KingdomFoundation.Api
         public Vector2Int Position {get=>Native.Position;set=>Native.Position=value;}
         public IReadOnlyList<GameCurrency> CostCurrencies
         {
-            get=>Native.CostCurrency.Select(value=>(GameCurrency)Enum.Parse(typeof(GameCurrency),value.ToString())).ToArray();
-            set=>Native.CostCurrency=value.Select(currency=>GameCurrencyMap.Resolve(currency.ToString())).ToArray();
+            get=>Native.CostCurrency.Select(value=>GameCurrencyMap.Wrap(value)).ToArray();
+            set=>Native.CostCurrency=value.Select(currency=>GameCurrencyMap.Resolve(currency)).ToArray();
         }
         public WorkspacePort AddInput(int bufferSize,int position,Func<GameInventoryItem,bool> filter=null)
         {

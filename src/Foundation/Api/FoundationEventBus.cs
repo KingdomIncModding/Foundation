@@ -52,6 +52,7 @@ namespace KingdomFoundation.Api
         }
 
         public void Publish<T>(T message) => FoundationCoreApi.Core.Events.Publish(message);
+        internal static bool HasSubscribers<T>() => FoundationCoreApi.Core.Events is CoreEventBus bus && bus.HasSubscribers<T>();
         public int RemoveOwner(string modId)
         {
             if (string.IsNullOrWhiteSpace(modId))

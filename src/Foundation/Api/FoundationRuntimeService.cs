@@ -10,7 +10,31 @@ namespace KingdomFoundation.Api
     internal sealed class FoundationRuntimeService : IFoundationRuntimeService
     {
         readonly List<global::KingdomFoundation.Api.FoundationRuntimeServiceRegistration> callbacks = new List<global::KingdomFoundation.Api.FoundationRuntimeServiceRegistration>();
+        global::KingdomFoundation.Api.FoundationRuntimeServiceRegistration[] snapshot = Array.Empty<global::KingdomFoundation.Api.FoundationRuntimeServiceRegistration>();
+        bool hasShortcuts;
+
         public IReadOnlyDictionary<string, int> RegistrationCounts => callbacks.Where(x => x.Active).GroupBy(x => x.ModId).ToDictionary(x => x.Key, x => x.Count());
+
+        private void RebuildSnapshot()
+        {
+            if (callbacks.Count == 0)
+            {
+                snapshot = Array.Empty<global::KingdomFoundation.Api.FoundationRuntimeServiceRegistration>();
+                hasShortcuts = false;
+                return;
+            }
+            snapshot = callbacks.ToArray();
+            bool anyShortcut = false;
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                if (snapshot[i].Active && snapshot[i].Shortcut != null)
+                {
+                    anyShortcut = true;
+                    break;
+                }
+            }
+            hasShortcuts = anyShortcut;
+        }
 
         static void Validate(string modId)
         {
@@ -30,6 +54,7 @@ namespace KingdomFoundation.Api
                 Frame = callback
             };
             callbacks.Add(reg);
+            RebuildSnapshot();
             return reg;
         }
 
@@ -49,6 +74,7 @@ namespace KingdomFoundation.Api
                 AllowWhileTyping = allowWhileTyping
             };
             callbacks.Add(reg);
+            RebuildSnapshot();
             return reg;
         }
 
@@ -56,6 +82,7 @@ namespace KingdomFoundation.Api
         {
             reg.Active = false;
             callbacks.Remove(reg);
+            RebuildSnapshot();
         }
 
         static bool Typing()
@@ -68,18 +95,35 @@ namespace KingdomFoundation.Api
 
         internal void Tick(float delta)
         {
-            var keyboard = Keyboard.current;
-            var typing = keyboard != null && Typing();
-            foreach (global::KingdomFoundation.Api.FoundationRuntimeServiceRegistration reg in callbacks.ToArray())
+            var current = snapshot;
+            if (current.Length == 0)
+                return;
+            var keyboard = hasShortcuts ? Keyboard.current : null;
+            bool typingChecked = false;
+            bool typing = false;
+            for (int i = 0; i < current.Length; i++)
             {
+                var reg = current[i];
                 if (!reg.Active)
                     continue;
                 try
                 {
                     if (reg.Frame != null)
                         reg.Frame(delta);
-                    if (reg.Shortcut != null && keyboard != null && (reg.AllowWhileTyping || !typing) && keyboard[reg.Key].wasPressedThisFrame)
+                    if (reg.Shortcut != null && keyboard != null && keyboard[reg.Key].wasPressedThisFrame)
+                    {
+                        if (!reg.AllowWhileTyping)
+                        {
+                            if (!typingChecked)
+                            {
+                                typing = Typing();
+                                typingChecked = true;
+                            }
+                            if (typing)
+                                continue;
+                        }
                         reg.Shortcut();
+                    }
                 }
                 catch (Exception ex)
                 {

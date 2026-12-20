@@ -19,7 +19,7 @@ namespace KingdomFoundation.Machines
             MachineThread.CaptureMainThread();
             try
             {
-                harmony.CreateClassProcessor(typeof(NativeTransferPatch)).Patch();
+                // NativeTransferPatch is unified into ItemTransferred.Postfix to avoid double-patching WorldFlowPipe.ItemTransferred.
                 harmony.CreateClassProcessor(typeof(NativeIOPipeCreatedPatch)).Patch();
                 harmony.CreateClassProcessor(typeof(NativeIOPipeRemovedPatch)).Patch();
                 _logger?.LogInfo("Machine Framework integrated: native registry, operations, IO, events, throughput and public API ready.");

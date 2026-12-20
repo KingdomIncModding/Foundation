@@ -167,12 +167,23 @@ namespace KingdomFoundation
             dirty = true;
         }
 
+        private bool positionInitialized;
+        private float lastCurrencyHeight = float.NaN;
+        private float lastCurrencyY = float.NaN;
+        private float lastParentTop = float.NaN;
+        private float lastSlideProgress = float.NaN;
+
         internal void StepSlide(float dt)
         {
             float target = IsExpanded ? 1f : 0f;
             if (!Mathf.Approximately(SlideProgress, target))
+            {
                 SlideProgress = Mathf.MoveTowards(SlideProgress, target, Mathf.Max(0f, dt) / SlideDuration);
-            Position();
+                Position();
+                return;
+            }
+            if (!positionInitialized || !Mathf.Approximately(SlideProgress, lastSlideProgress))
+                Position();
         }
 
         void LateUpdate()
@@ -180,8 +191,16 @@ namespace KingdomFoundation
             if (!Bar || !Clip)
                 return;
             StepSlide(Mathf.Clamp(Time.unscaledDeltaTime, 0.001f, 0.04f));
-            if (Mathf.Abs(parent.rect.width - previousWidth) > .1f)
+            float width = parent.rect.width;
+            float yMax = parent.rect.yMax;
+            float currHeight = currency.rect.height;
+            float currY = currency.anchoredPosition.y;
+            if (Mathf.Abs(width - previousWidth) > .1f)
                 dirty = true;
+            else if (Mathf.Abs(yMax - lastParentTop) > .1f
+                || Mathf.Abs(currHeight - lastCurrencyHeight) > .1f
+                || Mathf.Abs(currY - lastCurrencyY) > .1f)
+                Position();
             if (dirty)
                 Refresh();
         }
@@ -190,9 +209,24 @@ namespace KingdomFoundation
         {
             currency.GetWorldCorners(currencyCorners);
             float bottom = parent.InverseTransformPoint(currencyCorners[0]).y;
-            Clip.anchoredPosition = new Vector2(0, bottom - parent.rect.yMax - Gap);
+            float yMax = parent.rect.yMax;
+            Vector2 targetClip = new Vector2(0, bottom - yMax - Gap);
             float eased = Mathf.SmoothStep(0f, 1f, SlideProgress);
-            Bar.anchoredPosition = new Vector2(0, (1f - eased) * Height);
+            Vector2 targetBar = new Vector2(0, (1f - eased) * Height);
+
+            if (!positionInitialized || (Clip.anchoredPosition - targetClip).sqrMagnitude > 0.0001f)
+                Clip.anchoredPosition = targetClip;
+            // Settled animation endpoints must be exact even when the final step is sub-pixel.
+            bool settled = SlideProgress == 0f || SlideProgress == 1f;
+            bool exactPosition = Bar.anchoredPosition.x == targetBar.x && Bar.anchoredPosition.y == targetBar.y;
+            if (!positionInitialized || (settled ? !exactPosition : (Bar.anchoredPosition - targetBar).sqrMagnitude > 0.0001f))
+                Bar.anchoredPosition = targetBar;
+
+            positionInitialized = true;
+            lastCurrencyHeight = currency.rect.height;
+            lastCurrencyY = currency.anchoredPosition.y;
+            lastParentTop = yMax;
+            lastSlideProgress = SlideProgress;
         }
 
         internal void Refresh()

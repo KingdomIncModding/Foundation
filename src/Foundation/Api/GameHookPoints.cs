@@ -69,5 +69,11 @@ namespace KingdomFoundation.Api
         public const string JunctionButtonState="workspace.junction.button-state";
         public const string JunctionPointerEnter="workspace.junction.pointer-enter";
         public const string JunctionPointerExit="workspace.junction.pointer-exit";
+        public const string StockpileStarted="workspace.stockpile.started";
+        public const string StockpileToggleSettings="workspace.stockpile.toggle-settings";
+        public const string StockpileUpdateSlider="workspace.stockpile.update-slider";
+        public const string StockpileSliderReleased="workspace.stockpile.slider-released";
+        public const string StockpileTooltip="workspace.stockpile.tooltip";
+        public const string StockpileConstructed="workspace.stockpile.constructed";
     }
 }

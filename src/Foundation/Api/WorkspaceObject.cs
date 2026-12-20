@@ -125,6 +125,17 @@ namespace KingdomFoundation.Api
             else if (Native is Assets.Source.Flow.Elements.Manifold manifold) manifold.Collapse();
             else throw new InvalidOperationException("Expected a junction building identity.");
         }
+        public bool IsStockpile => Native is Assets.Source.Flow.Elements.Stockpile;
+        public int StockpileCapacity
+        {
+            get => Native is Assets.Source.Flow.Elements.Stockpile stockpile ? stockpile.Capacity : 0;
+            set
+            {
+                if (Native is Assets.Source.Flow.Elements.Stockpile stockpile) stockpile.Capacity = Math.Max(1, value);
+                else throw new InvalidOperationException("Expected a stockpile building identity.");
+            }
+        }
+        public int StockpileStoredCount => Native is Assets.Source.Flow.Elements.Stockpile stockpile ? stockpile.Contents.Count : 0;
         public bool Mirrored
         {
             get=>Native is FlowElement element && element.Mirrored;
@@ -137,7 +148,9 @@ namespace KingdomFoundation.Api
         private IReadOnlyList<WorkspacePort> inputs,outputs;
         public IReadOnlyList<WorkspacePort> Inputs => Native is FlowElement element ? inputs ?? (inputs=new WorkspacePortList(element,true)) : Array.Empty<WorkspacePort>();
         public IReadOnlyList<WorkspacePort> Outputs => Native is FlowElement element ? outputs ?? (outputs=new WorkspacePortList(element,false)) : Array.Empty<WorkspacePort>();
-        public IReadOnlyList<WorkspacePort> IO => Native is FlowElement element ? Array.AsReadOnly(element.IO.Select(port => WorkspacePort.Wrap(port)).ToArray()) : Array.Empty<WorkspacePort>();
+        private WorkspaceIoSnapshot io;
+        /// <summary>Cached stable port snapshot, refreshed when input/output membership or order changes.</summary>
+        public IReadOnlyList<WorkspacePort> IO => Native is FlowElement element ? (io ?? (io = new WorkspaceIoSnapshot(element))).Read() : Array.Empty<WorkspacePort>();
         public void SetPosition(Vector2Int position)
         { if(Native is FlowElement element)element.Position=position;else ((FlowDeco)Native).Position=position; }
         /// <summary>Change the model's stack count only. Update upgrades and view when the surrounding edit is ready.</summary>

@@ -29,7 +29,8 @@ namespace KingdomFoundation.Api
             NativeArguments = arguments ?? Array.Empty<object>();
             View = instance as Component;
             Subject = GameValueCodec.Wrap(instance);
-            this.arguments = NativeArguments.Select(GameValueCodec.Wrap).ToArray();
+            this.arguments = NativeArguments.Length == 0 ? Array.Empty<object>() : new object[NativeArguments.Length];
+            for (int i = 0; i < NativeArguments.Length; i++) this.arguments[i] = GameValueCodec.Wrap(NativeArguments[i]);
             this.nativeResultType = nativeResultType ?? typeof(void);
             this.mutableArguments = mutableArguments ?? Array.Empty<int>();
         }
