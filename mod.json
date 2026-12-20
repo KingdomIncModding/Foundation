@@ -12,7 +12,7 @@
     "branch": "main",
     "visibility": "public",
     "topics": [],
-    "latestTag": "v0.14.7"
+    "latestTag": "v0.14.11"
   },
   "distribution": {
     "nexus": {
@@ -45,9 +45,9 @@
     ]
   },
   "publishing": {
-    "githubReleases": "https://github.com/KingdomIncModding/Foundation/releases/tag/v0.14.7",
+    "githubReleases": "https://github.com/KingdomIncModding/Foundation/releases/tag/v0.14.11",
     "nexusMods": "https://www.nexusmods.com/kingdominc/mods/18",
-    "githubSdkAsset": "https://github.com/KingdomIncModding/Foundation/releases/download/v0.14.7/Foundation-SDK-v0.14.7.zip",
+    "githubSdkAsset": "https://github.com/KingdomIncModding/Foundation/releases/download/v0.14.11/Foundation-SDK-v0.14.11.zip",
     "archivePreviousReleases": false
   }
 }
